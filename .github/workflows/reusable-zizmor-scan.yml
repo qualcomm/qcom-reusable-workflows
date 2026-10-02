@@ -37,8 +37,12 @@ jobs:
   # Custom properties are NOT readable in `if:` directly, so read the value here
   # and expose a boolean the scan job consumes. Deliberately NOT a caller input:
   # governance requires admins control this, not repo developers.
+  # Push-only: callers (e.g. the orchestrator) typically trigger on both push and
+  # pull_request; PRs are covered by the separate PR-gate surface. Skipping here
+  # also skips run-zizmor-scan via `needs`.
   check-gate:
     name: Check Zizmor Push-Scan Gate
+    if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     outputs:
       enabled: ${{ steps.gate.outputs.enabled }}
