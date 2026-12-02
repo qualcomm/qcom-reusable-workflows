@@ -135,7 +135,7 @@ jobs:
   armor-checkers:
     if: ${{ inputs.enable-armor-checkers }}
     name: ARMOR Compatibility Checkers
-    uses: qualcomm/armor-checkers/.github/workflows/armor-checker.yml@5eaf3cb741f0dec3c12cdd7aaf933653ace78691 # v1.1.3
+    uses: qualcomm/armor-checkers/.github/workflows/armor-checker.yml@99458225b8a1b681eaf5eb99b3688e7d67a82b45 # main
     with:
       armor-checker-options: ${{ inputs.armor-checker-options }}
     permissions:
