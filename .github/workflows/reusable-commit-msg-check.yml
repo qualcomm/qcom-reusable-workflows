@@ -27,8 +27,10 @@ jobs:
         id: prepare-options
         env:
           EXTRA_OPTIONS: ${{ inputs.extra-options || '{}' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          FIXED='{"base":"${{ github.event.pull_request.base.sha }}","head":"${{ github.event.pull_request.head.sha }}"}'
+          FIXED=$(jq -nc --arg base "$BASE_SHA" --arg head "$HEAD_SHA" '{base: $base, head: $head}')
           MERGED=$(printf '%s\n%s' "$EXTRA_OPTIONS" "$FIXED" | jq -sc '.[0] * .[1]')
           echo "options=$MERGED" >> "$GITHUB_OUTPUT"
       - name: Run Commit Message Check Action
