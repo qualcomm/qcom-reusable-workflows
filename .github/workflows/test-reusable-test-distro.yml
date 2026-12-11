@@ -1,0 +1,127 @@
+# Exercise reusable-test-distro.yml without a build.
+#
+# On pull requests that touch it, the jobs of a meta-qcom and a qcom-deb-images
+# configuration are rendered and validated with a LAVA server container, but
+# not submitted: no build, LAVA lab or secret is needed. The rendered jobs are
+# kept as artifacts for review.
+#
+# Run it by hand (workflow_dispatch) to submit the jobs of an existing,
+# published build to a LAVA instance. This needs the LAVATOKEN secret.
+
+name: Test reusable-test-distro
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/reusable-test-distro.yml
+      - .github/workflows/test-reusable-test-distro.yml
+      - .github/actions/known-failures/**
+      - .github/actions/test-job-summary/**
+  workflow_dispatch:
+    inputs:
+      build_url:
+        description: Base URL of an existing, published build
+        required: true
+        type: string
+      project_name:
+        description: Project in lava-test-plans
+        required: true
+        type: choice
+        options:
+          - meta-qcom
+          - qcom-deb-images
+      distro_name:
+        description: "meta-qcom distro (nodistro, qcom-distro); empty for qcom-deb-images"
+        required: false
+        type: string
+        default: qcom-distro
+      devices:
+        description: Comma separated list of devices to boot
+        required: true
+        type: string
+      devices_premerge:
+        description: Comma separated list of devices to run the pre-merge tests on
+        required: false
+        type: string
+        default: ""
+      testkit_ref:
+        description: Ref in qcom-linux-testkit
+        required: true
+        type: string
+      lava_url:
+        description: LAVA instance, without the scheme
+        required: false
+        type: string
+        default: lava.infra.foundries.io
+      submit:
+        description: Submit the jobs; unset only renders them
+        required: false
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  render-meta-qcom:
+    if: ${{ github.event_name == 'pull_request' }}
+    uses: $/.github/workflows/reusable-test-distro.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      # rendering does not fetch the build, any URL works
+      build_url: https://example.invalid/meta-qcom/build/
+      distro_name: qcom-distro
+      project_name: meta-qcom
+      devices: rb3gen2-core-kit,qcs8300-ride-sx
+      devices_premerge: rb3gen2-core-kit
+      testkit_ref: testkit-2026.12.06
+      submit: false
+      validity_container: ghcr.io/linux-validation/lava/lava-server-amd64:2026.05-qualcomm-2026.05-20-01117a204
+
+  render-qcom-deb-images:
+    if: ${{ github.event_name == 'pull_request' }}
+    uses: $/.github/workflows/reusable-test-distro.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      build_url: https://example.invalid/qcom-deb-images/build/
+      name: qcom-next-trixie
+      project_name: qcom-deb-images
+      boot_testplan: debian/boot
+      premerge_testplan: debian/pre-merge
+      os_info: debian
+      premerge_on_booted: true
+      devices: qcs6490-rb3gen2,qrb2210-rb1
+      testkit_ref: testkit-2026.12.06
+      variables: |
+        DEBIAN_RELEASE=trixie
+      extra_metadata: |
+        distro = "debian"
+        suite = "trixie"
+      submit: false
+      validity_container: ghcr.io/linux-validation/lava/lava-server-amd64:2026.05-qualcomm-2026.05-20-01117a204
+
+  run:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    uses: $/.github/workflows/reusable-test-distro.yml
+    permissions:
+      contents: read
+      actions: read
+    secrets:
+      LAVATOKEN: ${{ secrets.LAVATOKEN }}
+    with:
+      build_url: ${{ inputs.build_url }}
+      distro_name: ${{ inputs.project_name == 'meta-qcom' && inputs.distro_name || '' }}
+      name: ${{ inputs.project_name == 'meta-qcom' && inputs.distro_name || 'debian' }}
+      project_name: ${{ inputs.project_name }}
+      boot_testplan: ${{ inputs.project_name == 'qcom-deb-images' && 'debian/boot' || '' }}
+      premerge_testplan: ${{ inputs.project_name == 'qcom-deb-images' && 'debian/pre-merge' || '' }}
+      os_info: ${{ inputs.project_name == 'qcom-deb-images' && 'debian' || 'qcom-distro' }}
+      premerge_on_booted: ${{ inputs.project_name == 'qcom-deb-images' }}
+      devices: ${{ inputs.devices }}
+      devices_premerge: ${{ inputs.devices_premerge }}
+      testkit_ref: ${{ inputs.testkit_ref }}
+      lava_url: ${{ inputs.lava_url }}
+      submit: ${{ inputs.submit }}
