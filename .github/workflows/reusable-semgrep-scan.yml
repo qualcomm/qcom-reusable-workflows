@@ -26,7 +26,7 @@ jobs:
       SEMGREP_CLI_OPTIONS: ${{ inputs.semgrep-cli-options }}
 
     container:
-      image: semgrep/semgrep:1.125.0
+      image: semgrep/semgrep:1.125.0@sha256:16783c52158c4c874576f53579b42b3e793210546e2dfac4c5e49e18038ac383
       
     steps:
       - name: Checkout code
