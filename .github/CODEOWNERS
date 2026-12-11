@@ -1,7 +1,15 @@
 # Default code owners
 * @mynameistechno @njjetha
 
-# Semgrep security owners
+# Workflows run in every calling repository, and the scripts and rules
+# they check out decide whether checks pass: request a security review,
+# but an approval from any listed owner is enough.
+/.github/CODEOWNERS @mynameistechno @njjetha @qualcomm/qpsi-oss-security-reviewers
+/.github/workflows/ @mynameistechno @njjetha @qualcomm/qpsi-oss-security-reviewers
+/script/ @mynameistechno @njjetha @qualcomm/qpsi-oss-security-reviewers
+
+# Semgrep security owners. These lines come last so they take precedence
+# over the broader patterns above.
 /semgrep_rules/ @qualcomm/qpsi-oss-security-reviewers
 /script/check_sarif_error.py @qualcomm/qpsi-oss-security-reviewers
 /.github/workflows/reusable-semgrep-scan.yml @qualcomm/qpsi-oss-security-reviewers
