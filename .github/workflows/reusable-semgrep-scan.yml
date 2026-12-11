@@ -39,9 +39,15 @@ jobs:
       - name: Checkout reusable workflow repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: qualcomm/qcom-reusable-workflows
+          # The commit this workflow runs from, so the rules and scripts match the
+          # workflow version the caller pinned instead of the default branch.
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
           path: reusable-workflows
           persist-credentials: false
+          sparse-checkout: |
+            script
+            semgrep_rules
 
       - name: Configure git
         run: git config --global --add safe.directory "$(pwd)"
