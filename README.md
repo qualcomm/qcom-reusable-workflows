@@ -13,7 +13,7 @@ The main orchestrator workflow is `reusable-qcom-preflight-checks-orchestrator.y
 1. **[Semgrep Scan](https://github.com/semgrep/semgrep)** - Static code analysis for security vulnerabilities
 2. **[Dependency Review](https://github.com/actions/dependency-review-action)** - Checks for vulnerabilities in dependencies
 3. **[Dependency Confusion Scan](https://github.com/omni-line/omni-audit)** - Detects dependency confusion, typosquatted and known-malicious dependencies
-4. **[Repolinter Check](https://github.com/todogroup/repolinter-action)** - Ensures repository follows best practices
+4. **[Repository Policy Check](https://github.com/qualcomm/repo-policy-action)** - Reports repository policy violations with GitHub annotations
 5. **[Copyright and License Check](https://github.com/qualcomm/copyright-license-checker-action)** - Verifies proper copyright and license notices
 6. **[Commit Email Check](https://github.com/qualcomm/commit-emails-check-action)** - Validates commit author emails
 7. **[Commit Message Check](https://github.com/qualcomm/commit-msg-check-action)** - Ensures commit messages follow standards (optional)
@@ -41,7 +41,7 @@ jobs:
       enable-semgrep-scan: true
       enable-dependency-review: true
       enable-dependency-confusion-scan: true
-      enable-repolinter-check: true
+      enable-repo-policy-check: true
       enable-copyright-license-check: true
       enable-commit-email-check: true
       enable-commit-msg-check: false
@@ -137,17 +137,18 @@ dependency-confusion-scan-options: '--exclude tests/fixtures --safe-namespace @m
 
 The options are split on whitespace and passed to omni-audit without quote processing. The output format, the exit behavior and `--strict` cannot be overridden. For all options, see the [omni-audit flags](https://github.com/omni-line/omni-audit#flags).
 
-### Repolinter Check
+### Repository Policy Check
 
-[Repolinter](https://github.com/todogroup/repolinter) is a tool that checks repositories for compliance with open source best practices. It is run using [repolinter-action](https://github.com/todogroup/repolinter-action).
+[Repository Policy Check](https://github.com/qualcomm/repo-policy-action) replaces Repolinter for Qualcomm repository policy validation. It automatically detects a local `repo-policy.json` or `repolint.json` override; otherwise, it uses the default Qualcomm ruleset.
 
 **Configuration Options:**
-- `enable-repolinter-check`: Boolean to enable/disable the check (default: `true`)
+- `enable-repo-policy-check`: Boolean to enable/disable the check (default: `true`)
 
-The workflow:
-- Checks for a local `repolint.json` configuration file in your repository
-- If found, uses your custom configuration
-- If not found, uses the default Qualcomm ruleset from `https://raw.githubusercontent.com/qualcomm/.github/main/repolint.json`
+The check uses `qualcomm/repo-policy-action` v0.2.0. Error-level violations are reported as GitHub annotations without blocking the calling workflow.
+
+### Deprecated: Repolinter Check
+
+[Repolinter](https://github.com/todogroup/repolinter) is deprecated and disabled by default. During a migration period, set `enable-repolinter-check: true` to opt in to the legacy check. Its `repolint-config-path` input remains available only for that legacy workflow.
 
 ### Additional Checks
 
