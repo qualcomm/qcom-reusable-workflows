@@ -54,7 +54,7 @@ jobs:
           head -n 100 pr.patch
 
       - name: Run Copyright License Check Action
-        uses: qualcomm/copyright-license-checker-action@d905a7f2eeaf4a69ef186983d266ddb1347381ed # v2.0.1
+        uses: qualcomm/copyright-license-checker-action@35a56748720a2bc04c28932a813fb9a337edcee3 # v2.0.3
         with:
           patch_file: pr.patch
           repo_name: ${{ github.repository }}
