@@ -14,12 +14,13 @@ on:
       enable-repolinter-check:
         required: false
         type: boolean
-        default: true
+        default: false
+        description: 'Deprecated: set true only while migrating to enable-repo-policy-check'
       repolint-config-path:
         required: false
         type: string
         default: "repolint.json"
-        description: 'Path to a local repolinter ruleset override, relative to repo root'
+        description: 'Deprecated: path to a local repolinter ruleset override, relative to repo root'
       enable-repo-policy-check:
         required: false
         type: boolean
@@ -95,7 +96,7 @@ jobs:
 
   repolinter-check:
     if: ${{ inputs.enable-repolinter-check }}
-    name: Repolinter Check
+    name: Repolinter Check (deprecated)
     uses: $/.github/workflows/reusable-repolinter-check.yml
     with:
       repolint-config-path: ${{ inputs.repolint-config-path }}
