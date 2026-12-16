@@ -7,7 +7,7 @@ permissions:
 
 jobs:
   run-repo-policy-check:
-    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
     name: Run Repository Policy Check
     runs-on: ubuntu-latest
     steps:
