@@ -1,6 +1,6 @@
 # Qualcomm Reusable Workflows
 
-This project contains reusable GitHub Actions workflows for Qualcomm projects. Do not use directly. See [qualcomm/qcom-actions](https://github.com/qualcomm/qcom-actions) for usage.
+This project contains the reusable workflow implementation for Qualcomm projects. Consumers call the orchestrator through the workflow shown under Usage, which is also provided by [qualcomm/qcom-actions](https://github.com/qualcomm/qcom-actions).
 
 ## Overview
 
@@ -21,6 +21,8 @@ The main orchestrator workflow is `reusable-qcom-preflight-checks-orchestrator.y
 
 
 ## Usage
+
+Consumers call the orchestrator through the workflow shown below, which is also provided as [`qcom-preflight-checks` in qcom-actions](https://github.com/qualcomm/qcom-actions#qualcomm-preflight-checks).
 
 Create a file `.github/workflows/qcom-preflight-checks.yml` in your repository:
 
