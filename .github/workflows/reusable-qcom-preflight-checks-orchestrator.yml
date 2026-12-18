@@ -81,7 +81,7 @@ jobs:
   # enterprise custom property Require-actions-security-scan.
   zizmor-scan:
     name: Zizmor Scan
-    uses: ./.github/workflows/reusable-zizmor-scan.yml
+    uses: $/.github/workflows/reusable-zizmor-scan.yml
     permissions:
       contents: read
       security-events: write
