@@ -76,9 +76,9 @@ jobs:
     needs: check-gate
     if: ${{ needs.check-gate.outputs.enabled == 'true' }}
     runs-on: ubuntu-latest
-    # Never fail the caller: every step that can fail tolerates errors. A missing
-    # repo checkout or policy skips the scan (with an error annotation) instead of
-    # scanning with zizmor's built-in defaults.
+    # Never fail the caller: every step that can fail tolerates errors. A failed
+    # repo checkout or policy fetch skips the scan (with an error annotation)
+    # instead of scanning with zizmor's built-in defaults.
     steps:
       - name: Checkout repository under scan
         id: checkout
@@ -87,35 +87,38 @@ jobs:
         with:
           persist-credentials: false
 
+      # Fetch the trusted central policy as a single file, by immutable commit SHA,
+      # into $RUNNER_TEMP. Deliberately NOT a second actions/checkout into the
+      # workspace: the workspace is caller-controlled, and a committed symlink at
+      # the checkout path (e.g. `.zizmor-central -> .github`) would make checkout's
+      # directory cleanup delete the workflows under scan while the policy still
+      # appears present. $RUNNER_TEMP is outside the workspace.
+      #
+      # Fail closed without failing the push: if the repo checkout or the policy
+      # fetch fails, report an error annotation and skip the scan, so zizmor never
+      # runs with its built-in default policy.
       - name: Fetch central zizmor policy (pinned, trusted)
-        continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          repository: ${{ env.ZIZMOR_CONFIG_REPO }}
-          ref: ${{ env.ZIZMOR_CONFIG_REF }}
-          path: .zizmor-central
-          persist-credentials: false
-          sparse-checkout: ${{ env.ZIZMOR_CONFIG_PATH }}
-          sparse-checkout-cone-mode: false
-
-      # Fail closed without failing the push: if the trusted policy (or the repo
-      # under scan) is missing, report an error annotation and skip the scan.
-      - name: Verify central policy is present (fail closed)
         id: policy
+        continue-on-error: true
         env:
+          GH_TOKEN: ${{ github.token }}
           CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
         run: |
-          set -euo pipefail
-          cfg=".zizmor-central/${ZIZMOR_CONFIG_PATH}"
+          set -uo pipefail
           if [ "${CHECKOUT_OUTCOME}" != "success" ]; then
             echo "::error::Checkout of the repository under scan failed. Skipping zizmor push scan."
             echo "ok=false" >> "$GITHUB_OUTPUT"
-          elif [ ! -s "$cfg" ]; then
-            echo "::error::Trusted zizmor config not found at ${cfg}. Skipping zizmor push scan (failing closed)."
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-          else
+            exit 0
+          fi
+          cfg="${RUNNER_TEMP}/zizmor-enterprise-policy.yml"
+          if gh api -H "Accept: application/vnd.github.raw+json" \
+              "repos/${ZIZMOR_CONFIG_REPO}/contents/${ZIZMOR_CONFIG_PATH}?ref=${ZIZMOR_CONFIG_REF}" \
+              > "$cfg" && [ -s "$cfg" ]; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
             echo "config=${cfg}" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Could not fetch the trusted zizmor config ${ZIZMOR_CONFIG_REPO}/${ZIZMOR_CONFIG_PATH}@${ZIZMOR_CONFIG_REF}. Skipping zizmor push scan (failing closed)."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
       # Upload-only: advanced-security mode makes the zizmor-action emit SARIF and
