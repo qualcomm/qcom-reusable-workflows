@@ -38,8 +38,8 @@ jobs:
       # To update omni-audit, set the new version, copy the digest of
       # omni-audit_Linux_x86_64.tar.gz from the release's checksums.txt and verify the
       # archive's build provenance: gh attestation verify <archive> --repo omni-line/omni-audit
-      OMNI_AUDIT_VERSION: v0.11.0
-      OMNI_AUDIT_SHA256: 34a10e2398664b7533b9ca9b6dc77fd8dc4a323eccc4750310463f90d93e4418
+      OMNI_AUDIT_VERSION: v0.15.2
+      OMNI_AUDIT_SHA256: 523ffd2c0a26a1c67bd3560aecb4c91c3a8156b2b4137e08a1e6e4b7ee8d0426
       OMNI_AUDIT_NO_MARKETING: '1'
       NO_COLOR: '1'
       SARIF_FILE: omni-audit.sarif
