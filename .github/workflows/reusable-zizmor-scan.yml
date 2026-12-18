@@ -125,9 +125,19 @@ jobs:
       # upload it to code scanning itself, exiting 0 on findings. continue-on-error
       # tolerates repos without GitHub Advanced Security (upload rejected) so the
       # push is NEVER failed by this job.
+      #
+      # PYTHONSAFEPATH: the action runs `python3 -m pip` and `python3 -m zipfile`
+      # from $GITHUB_WORKSPACE (the caller-controlled checkout). By default
+      # `python3 -m` puts the working directory first on sys.path, so a committed
+      # pip.py or zipfile.py would run instead, with the token in its
+      # environment. PYTHONSAFEPATH=1 (Python 3.11+; ubuntu-latest ships 3.12)
+      # stops Python from adding it. Drop this once the action isolates its
+      # Python calls itself.
       - name: Scan and upload to code scanning
         if: ${{ steps.policy.outputs.ok == 'true' }}
         continue-on-error: true
+        env:
+          PYTHONSAFEPATH: "1"
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1  # v0.9.2
         with:
           config: ${{ steps.policy.outputs.config }}
