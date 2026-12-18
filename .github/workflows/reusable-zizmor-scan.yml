@@ -4,23 +4,11 @@ name: Zizmor Scan Reusable Workflow
 # Blocking enforcement is a SEPARATE surface (the PR-gate required workflow in
 # qcom-enterprise-workflows). This job only creates reviewable code-scanning
 # alerts on push. Scans against the SAME pinned central policy as the PR gate.
+#
+# Deliberately takes NO inputs: the policy source and zizmor version are fixed
+# here, as in the PR gate, so a caller cannot point the scan at a weaker policy.
 on:
   workflow_call:
-    inputs:
-      # Central, trusted policy — pinned by immutable SHA. Overridable only so the
-      # orchestrator can pass a single source of truth; defaults are the live pins.
-      zizmor-config-repo:
-        required: false
-        type: string
-        default: qualcomm/qcom-enterprise-workflows
-      zizmor-config-ref:
-        required: false
-        type: string
-        default: be9d8a209717f2d12c85dc05c9f11635913b65a5   # immutable SHA — never a branch/tag
-      zizmor-config-path:
-        required: false
-        type: string
-        default: .github/zizmor-enterprise-policy.yml
 
 permissions:
   contents: read
@@ -32,6 +20,12 @@ permissions:
   # no-op tolerated by continue-on-error. Revisit when onboarding private repos.
 
 env:
+  # Central, trusted zizmor policy, kept in lockstep with ZIZMOR_CONFIG_* in the
+  # PR gate. Pinned by immutable commit SHA -- never a branch or tag.
+  ZIZMOR_CONFIG_REPO: qualcomm/qcom-enterprise-workflows
+  ZIZMOR_CONFIG_REF: be9d8a209717f2d12c85dc05c9f11635913b65a5
+  ZIZMOR_CONFIG_PATH: .github/zizmor-enterprise-policy.yml
+
   # zizmor binary version, kept in lockstep with ZIZMOR_VERSION in the PR gate
   # (qcom-enterprise-workflows zizmor-scan.yml). With the default `version:
   # latest`, every zizmor-action bump would silently change which zizmor runs,
@@ -82,40 +76,54 @@ jobs:
     needs: check-gate
     if: ${{ needs.check-gate.outputs.enabled == 'true' }}
     runs-on: ubuntu-latest
+    # Never fail the caller: every step that can fail tolerates errors. A missing
+    # repo checkout or policy skips the scan (with an error annotation) instead of
+    # scanning with zizmor's built-in defaults.
     steps:
       - name: Checkout repository under scan
+        id: checkout
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
       - name: Fetch central zizmor policy (pinned, trusted)
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          repository: ${{ inputs.zizmor-config-repo }}
-          ref: ${{ inputs.zizmor-config-ref }}
+          repository: ${{ env.ZIZMOR_CONFIG_REPO }}
+          ref: ${{ env.ZIZMOR_CONFIG_REF }}
           path: .zizmor-central
           persist-credentials: false
-          sparse-checkout: ${{ inputs.zizmor-config-path }}
+          sparse-checkout: ${{ env.ZIZMOR_CONFIG_PATH }}
           sparse-checkout-cone-mode: false
 
+      # Fail closed without failing the push: if the trusted policy (or the repo
+      # under scan) is missing, report an error annotation and skip the scan.
       - name: Verify central policy is present (fail closed)
         id: policy
         env:
-          CONFIG_PATH: ${{ inputs.zizmor-config-path }}
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
         run: |
           set -euo pipefail
-          cfg=".zizmor-central/${CONFIG_PATH}"
-          if [ ! -s "$cfg" ]; then
-            echo "::error::Trusted zizmor config not found at ${cfg}. Failing closed." >&2
-            exit 1
+          cfg=".zizmor-central/${ZIZMOR_CONFIG_PATH}"
+          if [ "${CHECKOUT_OUTCOME}" != "success" ]; then
+            echo "::error::Checkout of the repository under scan failed. Skipping zizmor push scan."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          elif [ ! -s "$cfg" ]; then
+            echo "::error::Trusted zizmor config not found at ${cfg}. Skipping zizmor push scan (failing closed)."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "config=${cfg}" >> "$GITHUB_OUTPUT"
           fi
-          echo "config=${cfg}" >> "$GITHUB_OUTPUT"
 
       # Upload-only: advanced-security mode makes the zizmor-action emit SARIF and
       # upload it to code scanning itself, exiting 0 on findings. continue-on-error
       # tolerates repos without GitHub Advanced Security (upload rejected) so the
       # push is NEVER failed by this job.
       - name: Scan and upload to code scanning
+        if: ${{ steps.policy.outputs.ok == 'true' }}
         continue-on-error: true
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1  # v0.9.2
         with:
