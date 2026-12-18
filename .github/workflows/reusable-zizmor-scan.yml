@@ -1,0 +1,148 @@
+name: Zizmor Scan Reusable Workflow
+
+# Push-scan surface for the enterprise zizmor rollout: upload-only, NEVER fails.
+# Blocking enforcement is a SEPARATE surface (the PR-gate required workflow in
+# qcom-enterprise-workflows). This job only creates reviewable code-scanning
+# alerts on push. Scans against the SAME pinned central policy as the PR gate.
+#
+# Deliberately takes NO inputs: the policy source and zizmor version are fixed
+# here, as in the PR gate, so a caller cannot point the scan at a weaker policy.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  security-events: write   # upload SARIF to code scanning
+  # NOTE: zizmor-action also wants `actions: read` for advanced-security on
+  # private/internal repos. Deliberately omitted: callers (~500, almost all
+  # public) don't grant it, and requesting more than the caller allows is a
+  # hard error. Public repos don't need it; on private repos the upload is a
+  # no-op tolerated by continue-on-error. Revisit when onboarding private repos.
+
+env:
+  # Central, trusted zizmor policy, kept in lockstep with ZIZMOR_CONFIG_* in the
+  # PR gate. Pinned by immutable commit SHA -- never a branch or tag.
+  ZIZMOR_CONFIG_REPO: qualcomm/qcom-enterprise-workflows
+  ZIZMOR_CONFIG_REF: be9d8a209717f2d12c85dc05c9f11635913b65a5
+  ZIZMOR_CONFIG_PATH: .github/zizmor-enterprise-policy.yml
+
+  # zizmor binary version, kept in lockstep with ZIZMOR_VERSION in the PR gate
+  # (qcom-enterprise-workflows zizmor-scan.yml). With the default `version:
+  # latest`, every zizmor-action bump would silently change which zizmor runs,
+  # and with it the findings. Dependabot does not update this value; bump it
+  # deliberately, together with the gate.
+  ZIZMOR_VERSION: 1.33.1
+
+jobs:
+  # Admin-gated enable/disable via the enterprise custom property
+  # `Require-actions-security-scan` (default true; only admins set it false).
+  # Custom properties are NOT readable in `if:` directly, so read the value here
+  # and expose a boolean the scan job consumes. Deliberately NOT a caller input:
+  # governance requires admins control this, not repo developers.
+  # Push-only: callers (e.g. the orchestrator) typically trigger on both push and
+  # pull_request; PRs are covered by the separate PR-gate surface. Skipping here
+  # also skips run-zizmor-scan via `needs`.
+  check-gate:
+    name: Check Zizmor Push-Scan Gate
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.gate.outputs.enabled }}
+    steps:
+      - name: Read Require-actions-security-scan custom property
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Default true: run the scan unless an admin has explicitly set the
+          # property to a falsey value. Missing/unset property -> run (fail open
+          # to scanning, since the enterprise default is true).
+          value="$(gh api "repos/${REPO}/properties/values" \
+            --jq '.[] | select(.property_name=="Require-actions-security-scan") | .value' \
+            2>/dev/null || true)"
+          value="$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')"
+          if [ "$value" = "false" ] || [ "$value" = "no" ] || [ "$value" = "0" ]; then
+            echo "Custom property Require-actions-security-scan=${value}; skipping zizmor push scan."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Zizmor push scan enabled (property value: '${value:-<unset, default true>}')."
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  run-zizmor-scan:
+    name: Run Zizmor Scan (upload-only)
+    needs: check-gate
+    if: ${{ needs.check-gate.outputs.enabled == 'true' }}
+    runs-on: ubuntu-latest
+    # Never fail the caller: every step that can fail tolerates errors. A failed
+    # repo checkout or policy fetch skips the scan (with an error annotation)
+    # instead of scanning with zizmor's built-in defaults.
+    steps:
+      - name: Checkout repository under scan
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Fetch the trusted central policy as a single file, by immutable commit SHA,
+      # into $RUNNER_TEMP. Deliberately NOT a second actions/checkout into the
+      # workspace: the workspace is caller-controlled, and a committed symlink at
+      # the checkout path (e.g. `.zizmor-central -> .github`) would make checkout's
+      # directory cleanup delete the workflows under scan while the policy still
+      # appears present. $RUNNER_TEMP is outside the workspace.
+      #
+      # Fail closed without failing the push: if the repo checkout or the policy
+      # fetch fails, report an error annotation and skip the scan, so zizmor never
+      # runs with its built-in default policy.
+      - name: Fetch central zizmor policy (pinned, trusted)
+        id: policy
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+        run: |
+          set -uo pipefail
+          if [ "${CHECKOUT_OUTCOME}" != "success" ]; then
+            echo "::error::Checkout of the repository under scan failed. Skipping zizmor push scan."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cfg="${RUNNER_TEMP}/zizmor-enterprise-policy.yml"
+          if gh api -H "Accept: application/vnd.github.raw+json" \
+              "repos/${ZIZMOR_CONFIG_REPO}/contents/${ZIZMOR_CONFIG_PATH}?ref=${ZIZMOR_CONFIG_REF}" \
+              > "$cfg" && [ -s "$cfg" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "config=${cfg}" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Could not fetch the trusted zizmor config ${ZIZMOR_CONFIG_REPO}/${ZIZMOR_CONFIG_PATH}@${ZIZMOR_CONFIG_REF}. Skipping zizmor push scan (failing closed)."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Upload-only: advanced-security mode makes the zizmor-action emit SARIF and
+      # upload it to code scanning itself, exiting 0 on findings. continue-on-error
+      # tolerates repos without GitHub Advanced Security (upload rejected) so the
+      # push is NEVER failed by this job.
+      #
+      # PYTHONSAFEPATH: the action runs `python3 -m pip` and `python3 -m zipfile`
+      # from $GITHUB_WORKSPACE (the caller-controlled checkout). By default
+      # `python3 -m` puts the working directory first on sys.path, so a committed
+      # pip.py or zipfile.py would run instead, with the token in its
+      # environment. PYTHONSAFEPATH=1 (Python 3.11+; ubuntu-latest ships 3.12)
+      # stops Python from adding it. Drop this once the action isolates its
+      # Python calls itself.
+      - name: Scan and upload to code scanning
+        if: ${{ steps.policy.outputs.ok == 'true' }}
+        continue-on-error: true
+        env:
+          PYTHONSAFEPATH: "1"
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1  # v0.9.2
+        with:
+          config: ${{ steps.policy.outputs.config }}
+          advanced-security: true
+          fail-on-no-inputs: false
+          online-audits: true
+          persona: regular
+          version: ${{ env.ZIZMOR_VERSION }}
