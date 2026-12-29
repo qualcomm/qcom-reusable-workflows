@@ -1,0 +1,860 @@
+# Reusable workflow running LAVA boot and pre-merge tests for one build of one
+# distro, such as a meta-qcom (Yocto) or a qcom-deb-images (Debian) build.
+#
+# The build under test is given either as
+#  - build_id + distro_name: the run holding one build-url_<machine>_<distro>
+#    artifact per tested machine (meta-qcom), or
+#  - build_url: one base URL used for every machine (qcom-deb-images).
+# build_url wins when both are set; build_id is then only recorded in the job
+# metadata.
+#
+# Test jobs are rendered by the lava-test-plans action and submitted by
+# lava-action, both used straight from their own repositories. Their revisions
+# are pinned by the `uses:` lines below rather than exposed as inputs: `uses:`
+# takes no expressions, so a caller cannot vary them. Callers select a set of
+# pinned revisions by pinning the ref of this workflow. lava_test_plans_ref
+# only selects the revision of the test plans the pinned action installs.
+#
+# With submit set to false the jobs are rendered (and validated, when
+# validity_container is set) but not submitted, every device is taken as
+# booted, and no LAVA token is needed. This is meant for testing changes to
+# this workflow and to the test plans without a build or a LAVA lab.
+
+name: Test Distro Reusable Workflow
+
+on:
+  workflow_call:
+    inputs:
+      build_id:
+        required: false
+        type: string
+        default: ""
+        description: >
+          ID of the workflow run holding the build-url_<machine>_<distro>
+          artifacts. Recorded in the job metadata. Required unless build_url
+          is set.
+      build_url:
+        required: false
+        type: string
+        default: ""
+        description: >
+          Base URL of the build under test, used for every machine. When set
+          the build-url_* artifacts are not read.
+      devices:
+        required: true
+        type: string
+        description: Comma separated list of devices to run the boot tests on
+        # example
+        # iq-8275-evk,iq-9075-evk,qcs615-ride,rb3gen2-core-kit,qcs8300-ride-sx
+      devices_premerge:
+        required: false
+        type: string
+        default: ""
+        description: >
+          Comma separated list of devices to run the pre-merge tests on. See
+          premerge_on_booted for what an empty list means.
+      premerge_on_booted:
+        required: false
+        type: boolean
+        default: false
+        description: >
+          false: the pre-merge tests run on devices_premerge only when every
+          boot job passed, and not at all when devices_premerge is empty.
+          true: they run on the devices of devices_premerge that booted, or on
+          every device that booted when devices_premerge is empty, so that one
+          flaky board does not leave the others untested.
+      distro_name:
+        required: false
+        type: string
+        default: ""
+        description: >
+          Name of the distro used in the build, e.g. nodistro or qcom-distro
+          for meta-qcom. Selects the build-url_* artifacts, the image file
+          names and the default test plans. Leave empty for builds that are
+          not named that way, and set build_url, name and the test plans.
+      distro_suffix:
+        required: false
+        type: string
+        default: ""
+        description: "Suffix appended to distro_name, e.g. a kernel variant"
+      name:
+        required: false
+        type: string
+        default: ""
+        description: >
+          Label of this test run, used in artifact, result and summary names.
+          It has to be unique among the calls of this workflow in a run.
+          Defaults to distro_name followed by distro_suffix.
+      project_name:
+        required: true
+        type: string
+        description: "Name of the project in lava-test-plans"
+      boot_testplan:
+        required: false
+        type: string
+        default: ""
+        description: "Test plan rendered for the boot jobs, relative to the project directory. Defaults to <distro_name>/boot"
+      premerge_testplan:
+        required: false
+        type: string
+        default: ""
+        description: "Test plan rendered for the pre-merge jobs, relative to the project directory. Defaults to <distro_name>/pre-merge"
+      testkit_ref:
+        required: true
+        type: string
+        description: "Ref in qcom-linux-testkit repository: CalVer tag or commit SHA"
+      lava_test_plans_ref:
+        required: false
+        type: string
+        default: ""
+        description: >
+          Revision of lava-test-plans (tool and test plans) to render with.
+          Defaults to the revision the lava-test-plans action is pinned to.
+      lava_test_plans_repository:
+        required: false
+        type: string
+        default: "qualcomm-linux/lava-test-plans"
+        description: "Repository lava_test_plans_ref is installed from. Override to render with a fork"
+      image_type:
+        required: false
+        type: string
+        default: ""
+        description: "Image type used to build the image and rootfs file names. Defaults to qcom-multimedia-image for qcom-distro builds and core-image-base otherwise"
+      os_info:
+        required: false
+        type: string
+        default: "qcom-distro"
+        description: "Value of the OS_INFO variable. It selects the job metadata template and is used in the test job name"
+      lava_job_priority:
+        required: false
+        type: string
+        default: "50"
+        description: "Priority of the LAVA jobs"
+      lava_queue_timeout_minutes:
+        required: false
+        type: string
+        default: "90"
+        description: >
+          How long a LAVA job may wait in the queue before LAVA cancels it.
+          Empty leaves it to the job templates.
+      variables:
+        required: false
+        type: string
+        default: ""
+        description: >
+          Additional variables in KEY=VALUE form, one per line, appended to the
+          generated variables file. They overwrite everything set by this
+          workflow. The token %MACHINE% is replaced with the name of the
+          machine the job is rendered for. Do not start an ini section here,
+          use extra_metadata for job metadata.
+      checkout_ref:
+        required: false
+        type: string
+        default: ""
+        description: >
+          Commit of the calling repository to check out for variables_files and
+          the known failures list. Defaults to the commit of the event. Set it
+          when the event commit is on another branch than the build, e.g. pass
+          job.workflow_sha from a job of the calling workflow when that
+          workflow runs from a release branch on workflow_run.
+      variables_files:
+        required: false
+        type: string
+        default: ""
+        description: "Space or newline separated list of existing variable files (ini or yaml), relative to a checkout of the calling repository"
+      extra_metadata:
+        required: false
+        type: string
+        default: ""
+        description: >
+          Additional job metadata, one key = "value" line each, added to the
+          EXTRA_METADATA section after the keys this workflow records (build,
+          source and test revisions, machine). Do not repeat those keys.
+          %MACHINE% is replaced as in variables.
+      kernel:
+        required: false
+        type: string
+        default: ""
+        description: "Kernel flavour under test, used to filter the known failures list and recorded in the job metadata"
+      known_failures_file:
+        required: false
+        type: string
+        default: ""
+        description: >
+          Known failures list, relative to the root of the calling
+          repository. Empty disables the mechanism. See the known-failures
+          action for the format.
+      known_failures_ref:
+        required: false
+        type: string
+        default: ""
+        description: "Commit to read the known failures list from, instead of the checked out one. Set to the head of a pull request"
+      known_failures_base:
+        required: false
+        type: string
+        default: ""
+        description: "Commit the build merged known_failures_ref into. The known failures list is read from the same merge"
+      fail_on_error:
+        required: false
+        type: boolean
+        default: true
+        description: >
+          Fail the preparation job when a build URL is missing or rendering
+          fails for any machine. Set to false to submit only the jobs that were
+          rendered successfully.
+      submit:
+        required: false
+        type: boolean
+        default: true
+        description: >
+          Submit the rendered jobs to LAVA. false only renders them, takes
+          every device as booted and skips the summary.
+      validity_container:
+        required: false
+        type: string
+        default: ""
+        description: >
+          Container image of a LAVA server to validate the rendered jobs with,
+          e.g. ghcr.io/linux-validation/lava/lava-server-amd64:<tag>. Empty
+          skips the validation.
+      pr_number:
+        required: false
+        type: string
+        default: ""
+        description: "Pull request number. Added to the LAVA job metadata for PR builds"
+      pr_url:
+        required: false
+        type: string
+        default: ""
+        description: "Pull request URL. Added to the LAVA job metadata for PR builds"
+      lava_url:
+        required: false
+        type: string
+        default: "lava.infra.foundries.io"
+        description: "Hostname of the LAVA instance jobs are submitted to and results read from, without the scheme"
+      runner:
+        required: false
+        type: string
+        default: "ubuntu-latest"
+        description: "Runner label of every job"
+    secrets:
+      LAVATOKEN:
+        required: false
+        description: "API token used to submit jobs to the LAVA instance. Required unless submit is false"
+    outputs:
+      summary_id:
+        description: "ID of the test summary artifact"
+        value: ${{ jobs.publish-test-summary.outputs.summary_id }}
+
+# grant nothing by default; every job below declares the scopes it needs. These
+# are also capped by the permissions of the calling job.
+permissions: {}
+
+env:
+  # label of the run, in artifact, result and summary names
+  NAME: ${{ inputs.name != '' && inputs.name || format('{0}{1}', inputs.distro_name, inputs.distro_suffix) }}
+  # distro name as the build-url_* artifacts and the image paths carry it
+  DISTRO: ${{ inputs.distro_name != '' && format('{0}{1}', inputs.distro_name, inputs.distro_suffix) || '' }}
+  BOOT_TESTPLAN: ${{ inputs.boot_testplan != '' && inputs.boot_testplan || format('{0}/boot', inputs.distro_name) }}
+  PREMERGE_TESTPLAN: ${{ inputs.premerge_testplan != '' && inputs.premerge_testplan || format('{0}/pre-merge', inputs.distro_name) }}
+  # Revision of lava-test-plans the jobs are rendered with, recorded in the
+  # job metadata. Keep it in step with the uses: lines of the action below.
+  LAVA_TEST_PLANS_REF: ${{ inputs.lava_test_plans_ref != '' && inputs.lava_test_plans_ref || '87ee5c57f9fc2e02cde634af474415e9522375c0' }}
+
+jobs:
+  prepare-boot-jobs:
+    name: "Prepare boot jobs for ${{ inputs.name || inputs.distro_name }}"
+    runs-on: ${{ inputs.runner }}
+    permissions:
+      contents: read
+      actions: read # build-url_* artifacts of the build run
+    outputs:
+      jobmatrix: ${{ steps.lava-test-plans.outputs.jobmatrix }}
+      artifact_id: ${{ steps.lava-test-plans.outputs.artifact_id }}
+    steps:
+      - name: Check the inputs
+        env:
+          BUILD_ID: ${{ inputs.build_id }}
+          BUILD_URL: ${{ inputs.build_url }}
+          SUBMIT: ${{ inputs.submit }}
+          HAS_TOKEN: ${{ secrets.LAVATOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BUILD_URL}" ] && { [ -z "${BUILD_ID}" ] || [ -z "${DISTRO}" ]; }; then
+              echo "::error::set build_url, or build_id and distro_name"
+              exit 1
+          fi
+          if [ -z "${NAME}" ]; then
+              echo "::error::set name or distro_name"
+              exit 1
+          fi
+          if [ "${SUBMIT}" = "true" ] && [ "${HAS_TOKEN}" != "true" ]; then
+              echo "::error::the LAVATOKEN secret is required to submit jobs"
+              exit 1
+          fi
+
+      # The calling repository is only checked out for variables_files
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ inputs.variables_files != '' }}
+        with:
+          ref: ${{ inputs.checkout_ref }}
+          persist-credentials: false
+
+      - name: Collect the build metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          SOURCE_SHA="${GITHUB_SHA}"
+          SOURCE_BRANCH="${GITHUB_REF_NAME}"
+          BUILD_TYPE="${GITHUB_EVENT_NAME^^}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
+              BUILD_TYPE="PR"
+              if [ -f "${GITHUB_EVENT_PATH:-}" ]; then
+                  # github.sha is the target branch here, not the built commit
+                  SOURCE_SHA=$(jq -r '.workflow_run.head_sha // ""' "${GITHUB_EVENT_PATH}")
+                  SOURCE_BRANCH=$(jq -r '.workflow_run.head_branch // ""' "${GITHUB_EVENT_PATH}")
+              fi
+          fi
+          {
+            echo "build_type=${BUILD_TYPE}"
+            echo "source_sha=${SOURCE_SHA}"
+            echo "source_branch=${SOURCE_BRANCH}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Render boot jobs
+        id: lava-test-plans
+        uses: qualcomm-linux/lava-test-plans@87ee5c57f9fc2e02cde634af474415e9522375c0 # master
+        with:
+          machines: ${{ inputs.devices }}
+          distro_name: ${{ env.DISTRO }}
+          build_id: ${{ inputs.build_url == '' && inputs.build_id || '' }}
+          build_url: ${{ inputs.build_url }}
+          gh_token: ${{ github.token }}
+          image_type: ${{ inputs.image_type }}
+          # the action appends -<distro_name> itself
+          prefix: ${{ env.DISTRO != '' && 'boottest' || format('boottest-{0}', env.NAME) }}
+          project: ${{ inputs.project_name }}
+          testplan: ${{ env.BOOT_TESTPLAN }}
+          ref: ${{ inputs.lava_test_plans_ref }}
+          repository: ${{ inputs.lava_test_plans_repository }}
+          testkit_ref: ${{ inputs.testkit_ref }}
+          os_info: ${{ inputs.os_info }}
+          lava_job_priority: ${{ inputs.lava_job_priority }}
+          pr_number: ${{ inputs.pr_number }}
+          pr_url: ${{ inputs.pr_url }}
+          variables_files: ${{ inputs.variables_files }}
+          validity_container: ${{ inputs.validity_container }}
+          fail_on_error: ${{ inputs.fail_on_error }}
+          # Defaults first, caller supplied variables after them so they win.
+          # Everything after the section header belongs to EXTRA_METADATA,
+          # which lava-test-plans renders into the job metadata as is.
+          variables: |
+            AUDIO_CLIPS_BASE_DIR=/home/AudioClips/
+            DOCKER_IMAGE_POSTPROCESS=ghcr.io/foundriesio/lava-lmp-sign:main
+            AUTH_HEADER_NAME=QLIAuthorization
+            AUTH_HEADER_TOKEN=Q_QLI_S3_TOKEN
+            ${{ inputs.lava_queue_timeout_minutes != '' && format('LAVA_QUEUE_TIMEOUT_MINUTES={0}', inputs.lava_queue_timeout_minutes) || '' }}
+            ${{ inputs.variables }}
+            [EXTRA_METADATA]
+            build-type = "${{ steps.meta.outputs.build_type }}"
+            build-run-id = "${{ inputs.build_id }}"
+            source-repo = "${{ github.server_url }}/${{ github.repository }}"
+            source-branch = "${{ steps.meta.outputs.source_branch }}"
+            source-sha = "${{ steps.meta.outputs.source_sha }}"
+            kernel = "${{ inputs.kernel }}"
+            testplan = "${{ env.BOOT_TESTPLAN }}"
+            testkit-ref = "${{ inputs.testkit_ref }}"
+            lava-test-plans-ref = "${{ env.LAVA_TEST_PLANS_REF }}"
+            gh-workflow-name = "${{ github.workflow }}"
+            machine = "%MACHINE%"
+            ${{ inputs.extra_metadata }}
+
+  submit-boot-job:
+    needs: prepare-boot-jobs
+    if: ${{ inputs.submit && fromJson(needs.prepare-boot-jobs.outputs.jobmatrix || '{"target":[]}').target[0] != null }}
+    runs-on: ${{ inputs.runner }}
+    # one red board must not stop the others; the failure is reported through
+    # the summary and the JUnit results instead
+    continue-on-error: true
+    name: Boot ${{ matrix.target.name }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare-boot-jobs.outputs.jobmatrix) }}
+    steps:
+      - name: Download job templates
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare-boot-jobs.outputs.artifact_id }}
+
+      - name: Submit ${{ matrix.target.name }}
+        # The timeout starts when the job is submitted. It may spend some time
+        # in the LAVA queue as there is a limited number of devices.
+        timeout-minutes: 120
+        id: submit
+        uses: foundriesio/lava-action@2392ee48130c6d99c97bb91cddb46d1fcde43f3e # v14
+        with:
+          lava_token: ${{ secrets.LAVATOKEN }}
+          lava_url: ${{ inputs.lava_url }}
+          job_definition: ${{ matrix.target.path }}
+          wait_for_job: true
+          fail_action_on_failure: true
+          fail_action_on_incomplete: true
+          # the results are fetched below, see "Get the test results"
+          save_result_as_artifact: false
+          save_job_details: true
+          test_job_file_name_prefix: "${{ env.NAME }}-"
+
+      # The submit step stops waiting at its timeout, or when the run is
+      # canceled, but the LAVA job keeps its place in the queue or its board.
+      # Cancel it.
+      - name: Cancel the LAVA job left behind
+        id: cancel
+        if: ${{ always() && steps.submit.outcome != 'success' }}
+        timeout-minutes: 5
+        shell: bash
+        env:
+          LAVA_TOKEN: ${{ secrets.LAVATOKEN }}
+          LAVA_URL: ${{ inputs.lava_url }}
+          JOB_DETAILS_PREFIX: "${{ env.NAME }}-test-job-"
+        run: &cancel-script |
+          for DETAILS in "${JOB_DETAILS_PREFIX}"*.json; do
+              [ -f "${DETAILS}" ] || continue
+              JOB_ID="${DETAILS#"${JOB_DETAILS_PREFIX}"}"
+              JOB_ID="${JOB_ID%.json}"
+              case "${JOB_ID}" in ''|*[!0-9]*) continue ;; esac
+              JOB_API="https://${LAVA_URL}/api/v0.2/jobs/${JOB_ID}"
+              STATE=$(curl -sS --fail --retry 3 --max-time 60 \
+                  -H "Authorization: Token ${LAVA_TOKEN}" "${JOB_API}/" | jq -er '.state')
+              [ "${STATE}" = "Finished" ] || echo "unfinished=true" >> "$GITHUB_OUTPUT"
+              case "${STATE}" in
+              Submitted|Scheduling|Scheduled|Running)
+                  echo "Canceling ${STATE} job https://${LAVA_URL}/scheduler/job/${JOB_ID}"
+                  curl -sS --fail-with-body --retry 3 --max-time 60 \
+                      -H "Authorization: Token ${LAVA_TOKEN}" "${JOB_API}/cancel/"
+                  ;;
+              *)
+                  echo "Leaving ${STATE} job https://${LAVA_URL}/scheduler/job/${JOB_ID}"
+                  ;;
+              esac
+          done
+
+      # lava-action does not save the results: for a job canceled in the LAVA
+      # queue it uploads an empty result, which the upload below does not
+      # reliably replace that soon after (409 Conflict).
+      #
+      # A job that did not run to the end, usually because it waited in the
+      # LAVA queue past the timeout above or was canceled there, leaves no
+      # results or an empty result file, and neither can fail the Test
+      # Results check. Report it as a failed LAVA job, in the format of the
+      # real results.
+      - name: Get the test results
+        if: ${{ !cancelled() }}
+        env:
+          LAVA_TOKEN: ${{ secrets.LAVATOKEN }}
+          LAVA_URL: ${{ inputs.lava_url }}
+          UNFINISHED: ${{ steps.cancel.outputs.unfinished == 'true' || steps.cancel.outcome == 'failure' }}
+          RESULT_FILE: "${{ matrix.target.result_file }}.xml"
+          JOB_DETAILS_PREFIX: "${{ env.NAME }}-test-job-"
+        run: &results-script |
+          # the results of a job that had not finished above are incomplete
+          if [ "${UNFINISHED}" != "true" ]; then
+              for DETAILS in "${JOB_DETAILS_PREFIX}"*.json; do
+                  [ -f "${DETAILS}" ] || continue
+                  JOB_ID="${DETAILS#"${JOB_DETAILS_PREFIX}"}"
+                  JOB_ID="${JOB_ID%.json}"
+                  case "${JOB_ID}" in ''|*[!0-9]*) continue ;; esac
+                  curl -sS --fail-with-body --retry 3 --max-time 60 \
+                      -H "Authorization: Token ${LAVA_TOKEN}" -o "${RESULT_FILE}" \
+                      "https://${LAVA_URL}/api/v0.2/jobs/${JOB_ID}/junit/" \
+                      || rm -f "${RESULT_FILE}"
+              done
+          fi
+          if grep -q '<testcase' "${RESULT_FILE}" 2>/dev/null; then
+              exit 0
+          fi
+          MESSAGE="No test results, no LAVA job was recorded"
+          JOB_URL=$(jq -r '.url // empty' "${JOB_DETAILS_PREFIX}"*.json 2>/dev/null || true)
+          if [ -n "${JOB_URL}" ]; then
+              MESSAGE="No test results from ${JOB_URL}"
+          fi
+          echo "${MESSAGE}"
+          cat > "${RESULT_FILE}" <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <testsuites>
+            <testsuite name="lava" tests="1" failures="1">
+              <testcase name="job" classname="lava">
+                <failure message="${MESSAGE}"/>
+              </testcase>
+            </testsuite>
+          </testsuites>
+          EOF
+
+      - name: Upload the test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target.result_file }}
+          path: ${{ matrix.target.result_file }}.xml
+          # replace the result of a previous attempt
+          overwrite: true
+
+      # job level matrix outputs do not aggregate in GitHub Actions, so the
+      # per-device results are written out and read back in the next job
+      - uses: qualcomm-linux/github-action-matrix-outputs-write@59fdd8db9c91b623ec1111b9c081435b1533f529 # v3
+        if: always()
+        with:
+          matrix-step-name: submit-boot-job-${{ env.NAME }}
+          matrix-key: ${{ matrix.target.name }}
+          artifact-name: submit-boot-job-${{ env.NAME }}-${{ matrix.target.name }}
+          outputs: |-
+            result: ${{ steps.submit.outcome }}
+
+  boot-job-result:
+    name: Collect boot results
+    runs-on: ${{ inputs.runner }}
+    needs: [prepare-boot-jobs, submit-boot-job]
+    if: ${{ !cancelled() && needs.prepare-boot-jobs.result == 'success' }}
+    permissions:
+      contents: read
+    outputs:
+      boot_result: ${{ steps.collect.outputs.boot_result }}
+      premerge_devices: ${{ steps.collect.outputs.premerge_devices }}
+    steps:
+      - uses: qualcomm-linux/github-action-matrix-outputs-read@2b2498aa0fc6c565e02af0f3a3c5b7e1b6ae07f4
+        if: ${{ inputs.submit && needs.submit-boot-job.result != 'skipped' }}
+        id: read
+        with:
+          matrix-step-name: submit-boot-job-${{ env.NAME }}
+          download-file-pattern: submit-boot-job-${{ env.NAME }}*
+
+      - name: Collect the devices that booted
+        id: collect
+        env:
+          # {"result": {"<machine>": "<outcome of the submit step>"}}
+          OUTPUTS_RESULT: ${{ steps.read.outputs.result }}
+          SUBMIT: ${{ inputs.submit }}
+          PREMERGE_ON_BOOTED: ${{ inputs.premerge_on_booted }}
+          INPUTS_DEVICES: ${{ inputs.devices }}
+          INPUTS_DEVICES_PREMERGE: ${{ inputs.devices_premerge }}
+        run: |
+          set -euo pipefail
+          if [ "${SUBMIT}" != "true" ]; then
+              # nothing was submitted, take every device as booted
+              BOOTED="${INPUTS_DEVICES}"
+              ALL_BOOTED=true
+          else
+              [ -n "${OUTPUTS_RESULT}" ] || OUTPUTS_RESULT='{}'
+              echo "${OUTPUTS_RESULT}" | yq
+              RESULTS=$(echo "${OUTPUTS_RESULT}" | yq -o=json -I=0 '.result // {}')
+              BOOTED=$(echo "${RESULTS}" | jq -r 'to_entries | map(select(.value == "success") | .key) | join(",")')
+              ALL_BOOTED=$(echo "${RESULTS}" | jq -r '(length > 0) and all(.[]; . == "success")')
+          fi
+          BOOT_RESULT=failure
+          [ "${ALL_BOOTED}" = "true" ] && BOOT_RESULT=success
+          echo "devices that booted: ${BOOTED:-(none)}"
+
+          PREMERGE=""
+          if [ "${PREMERGE_ON_BOOTED}" = "true" ]; then
+              # the devices of devices_premerge that booted, or every device
+              # that booted when it is empty
+              PREMERGE=$(jq -nr --arg booted "${BOOTED}" --arg wanted "${INPUTS_DEVICES_PREMERGE}" '
+                  ($booted | split(",") | map(select(. != ""))) as $booted
+                  | ($wanted | split(",") | map(select(. != ""))) as $wanted
+                  | if ($wanted | length) > 0 then $booted | map(select(. as $d | $wanted | index($d))) else $booted end
+                  | join(",")')
+          elif [ "${BOOT_RESULT}" = "success" ]; then
+              PREMERGE="${INPUTS_DEVICES_PREMERGE}"
+          fi
+          echo "pre-merge devices: ${PREMERGE:-(none)}"
+          {
+            echo "boot_result=${BOOT_RESULT}"
+            echo "premerge_devices=${PREMERGE}"
+          } >> "$GITHUB_OUTPUT"
+
+  prepare-premerge-jobs:
+    name: "Prepare pre-merge jobs for ${{ inputs.name || inputs.distro_name }}"
+    runs-on: ${{ inputs.runner }}
+    needs: boot-job-result
+    if: ${{ !cancelled() && needs.boot-job-result.outputs.premerge_devices != '' }}
+    permissions:
+      contents: read
+      actions: read # build-url_* artifacts of the build run
+    outputs:
+      jobmatrix: ${{ steps.lava-test-plans.outputs.jobmatrix }}
+      artifact_id: ${{ steps.lava-test-plans.outputs.artifact_id }}
+      known_failures: ${{ steps.known-failures.outputs.known_failures }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ inputs.variables_files != '' || inputs.known_failures_file != '' }}
+        with:
+          ref: ${{ inputs.checkout_ref }}
+          # the known failures of a pull request are read from its history
+          fetch-depth: ${{ inputs.known_failures_ref != '' && '0' || '1' }}
+          persist-credentials: false
+
+      - name: Get the known failures list
+        id: known-failures
+        uses: $/.github/actions/known-failures
+        with:
+          file: ${{ inputs.known_failures_file }}
+          ref: ${{ inputs.known_failures_ref }}
+          base: ${{ inputs.known_failures_base }}
+          kernel: ${{ inputs.kernel }}
+
+      - name: Collect the build metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          SOURCE_SHA="${GITHUB_SHA}"
+          SOURCE_BRANCH="${GITHUB_REF_NAME}"
+          BUILD_TYPE="${GITHUB_EVENT_NAME^^}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
+              BUILD_TYPE="PR"
+              if [ -f "${GITHUB_EVENT_PATH:-}" ]; then
+                  SOURCE_SHA=$(jq -r '.workflow_run.head_sha // ""' "${GITHUB_EVENT_PATH}")
+                  SOURCE_BRANCH=$(jq -r '.workflow_run.head_branch // ""' "${GITHUB_EVENT_PATH}")
+              fi
+          fi
+          {
+            echo "build_type=${BUILD_TYPE}"
+            echo "source_sha=${SOURCE_SHA}"
+            echo "source_branch=${SOURCE_BRANCH}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Render pre-merge jobs
+        id: lava-test-plans
+        uses: qualcomm-linux/lava-test-plans@87ee5c57f9fc2e02cde634af474415e9522375c0 # master
+        with:
+          machines: ${{ needs.boot-job-result.outputs.premerge_devices }}
+          distro_name: ${{ env.DISTRO }}
+          build_id: ${{ inputs.build_url == '' && inputs.build_id || '' }}
+          build_url: ${{ inputs.build_url }}
+          gh_token: ${{ github.token }}
+          image_type: ${{ inputs.image_type }}
+          prefix: ${{ env.DISTRO != '' && 'premerge' || format('premerge-{0}', env.NAME) }}
+          project: ${{ inputs.project_name }}
+          testplan: ${{ env.PREMERGE_TESTPLAN }}
+          ref: ${{ inputs.lava_test_plans_ref }}
+          repository: ${{ inputs.lava_test_plans_repository }}
+          testkit_ref: ${{ inputs.testkit_ref }}
+          os_info: ${{ inputs.os_info }}
+          lava_job_priority: ${{ inputs.lava_job_priority }}
+          pr_number: ${{ inputs.pr_number }}
+          pr_url: ${{ inputs.pr_url }}
+          variables_files: ${{ inputs.variables_files }}
+          validity_container: ${{ inputs.validity_container }}
+          fail_on_error: ${{ inputs.fail_on_error }}
+          variables: |
+            AUDIO_CLIPS_BASE_DIR=/home/AudioClips/
+            DOCKER_IMAGE_POSTPROCESS=ghcr.io/foundriesio/lava-lmp-sign:main
+            AUTH_HEADER_NAME=QLIAuthorization
+            AUTH_HEADER_TOKEN=Q_QLI_S3_TOKEN
+            ${{ inputs.lava_queue_timeout_minutes != '' && format('LAVA_QUEUE_TIMEOUT_MINUTES={0}', inputs.lava_queue_timeout_minutes) || '' }}
+            ${{ inputs.variables }}
+            [EXTRA_METADATA]
+            build-type = "${{ steps.meta.outputs.build_type }}"
+            build-run-id = "${{ inputs.build_id }}"
+            source-repo = "${{ github.server_url }}/${{ github.repository }}"
+            source-branch = "${{ steps.meta.outputs.source_branch }}"
+            source-sha = "${{ steps.meta.outputs.source_sha }}"
+            kernel = "${{ inputs.kernel }}"
+            testplan = "${{ env.PREMERGE_TESTPLAN }}"
+            testkit-ref = "${{ inputs.testkit_ref }}"
+            lava-test-plans-ref = "${{ env.LAVA_TEST_PLANS_REF }}"
+            gh-workflow-name = "${{ github.workflow }}"
+            machine = "%MACHINE%"
+            ${{ inputs.extra_metadata }}
+
+  submit-premerge-job:
+    needs: prepare-premerge-jobs
+    if: ${{ inputs.submit && fromJson(needs.prepare-premerge-jobs.outputs.jobmatrix || '{"target":[]}').target[0] != null }}
+    runs-on: ${{ inputs.runner }}
+    continue-on-error: true
+    name: Pre-merge ${{ matrix.target.name }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare-premerge-jobs.outputs.jobmatrix) }}
+    steps:
+      - name: Download job templates
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare-premerge-jobs.outputs.artifact_id }}
+
+      - name: Submit ${{ matrix.target.name }}
+        timeout-minutes: 120
+        id: submit
+        uses: foundriesio/lava-action@2392ee48130c6d99c97bb91cddb46d1fcde43f3e # v14
+        with:
+          lava_token: ${{ secrets.LAVATOKEN }}
+          lava_url: ${{ inputs.lava_url }}
+          job_definition: ${{ matrix.target.path }}
+          wait_for_job: true
+          # the failed tests are checked against the known failures below
+          fail_action_on_failure: false
+          fail_action_on_incomplete: true
+          save_result_as_artifact: false
+          save_job_details: true
+          test_job_file_name_prefix: "${{ env.NAME }}-"
+
+      - name: Cancel the LAVA job left behind
+        id: cancel
+        if: ${{ always() && steps.submit.outcome != 'success' }}
+        timeout-minutes: 5
+        shell: bash
+        env:
+          LAVA_TOKEN: ${{ secrets.LAVATOKEN }}
+          LAVA_URL: ${{ inputs.lava_url }}
+          JOB_DETAILS_PREFIX: "${{ env.NAME }}-test-job-"
+        run: *cancel-script
+
+      - name: Get the test results
+        if: ${{ !cancelled() }}
+        env:
+          LAVA_TOKEN: ${{ secrets.LAVATOKEN }}
+          LAVA_URL: ${{ inputs.lava_url }}
+          UNFINISHED: ${{ steps.cancel.outputs.unfinished == 'true' || steps.cancel.outcome == 'failure' }}
+          RESULT_FILE: "${{ matrix.target.result_file }}.xml"
+          JOB_DETAILS_PREFIX: "${{ env.NAME }}-test-job-"
+        run: *results-script
+
+      # A known failure does not fail the job: it is reported as a skipped
+      # test, with the comment of its entry, so that it does not fail the
+      # Test Results check either. A listed test that passes is reported as a
+      # failure, for the change that fixed it to update the list. Any other
+      # failure fails the job.
+      - name: Apply the known failures
+        if: ${{ !cancelled() }}
+        shell: python
+        env:
+          KNOWN_FAILURES: ${{ needs.prepare-premerge-jobs.outputs.known_failures }}
+          RESULT_FILE: "${{ matrix.target.result_file }}.xml"
+          JOB_DETAILS_PREFIX: "${{ env.NAME }}-test-job-"
+        run: |
+          import glob
+          import json
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+
+          known = json.loads(os.environ["KNOWN_FAILURES"] or "{}")
+          # The list is keyed by board name, as test-job-summary keys its
+          # table: the "machine" job metadata, or the LAVA device type of a
+          # job without it.
+          board = None
+          for details in glob.glob(os.environ["JOB_DETAILS_PREFIX"] + "*.json"):
+              with open(details) as f:
+                  job = json.load(f)
+              board = (job.get("metadata") or {}).get("machine") or job.get("requested_device_type")
+          if not board:
+              print("::warning::board of the LAVA job unknown, only the entries for all devices apply")
+          # a device specific entry overrides the one listed for all devices
+          known_tests = {**known.get("*", {}), **known.get(board, {})}
+
+          def annotation(text):
+              return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          # the comment comes from the pull request: keep it to one line of
+          # characters that fit in the results file and the log
+          def one_line(text):
+              return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+
+          tree = ET.parse(os.environ["RESULT_FILE"])
+          failed = []
+          for suite in tree.getroot().iter("testsuite"):
+              for case in suite.iter("testcase"):
+                  name = case.get("name")
+                  failure = case.find("failure")
+                  if failure is None:
+                      failure = case.find("error")
+                  # the lava suite holds the actions of the job, not tests
+                  if suite.get("name") != "lava" and name in known_tests:
+                      comment = one_line(known_tests[name])
+                      if failure is not None:
+                          case.remove(failure)
+                          message = "known failure: " + comment if comment else "known failure"
+                          ET.SubElement(case, "skipped", message=message)
+                          print(annotation(f"{suite.get('name')}/{name}: {message}"))
+                          continue
+                      if case.find("skipped") is None:
+                          failure = ET.SubElement(case, "failure", type="failure",
+                              message="unexpected pass, remove it from the known failures")
+                  if failure is not None:
+                      failed.append(f"{suite.get('name')}/{name}: {failure.get('message', 'failed')}")
+              cases = list(suite.iter("testcase"))
+              for attr, tag in (("failures", "failure"), ("errors", "error"), ("skipped", "skipped")):
+                  suite.set(attr, str(sum(case.find(tag) is not None for case in cases)))
+          root = tree.getroot()
+          if root.tag == "testsuites":
+              for attr in ("failures", "errors", "skipped"):
+                  root.set(attr, str(sum(int(suite.get(attr, "0")) for suite in root.iter("testsuite"))))
+          tree.write(os.environ["RESULT_FILE"], encoding="utf-8", xml_declaration=True)
+
+          for failure in failed:
+              print(f"::error::{annotation(failure)}")
+          sys.exit(1 if failed else 0)
+
+      - name: Upload the test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target.result_file }}
+          path: ${{ matrix.target.result_file }}.xml
+          overwrite: true
+
+  publish-test-summary:
+    name: "Publish summary ${{ inputs.name || format('{0}{1}', inputs.distro_name, inputs.distro_suffix) }}"
+    needs: [boot-job-result, submit-premerge-job]
+    if: ${{ !cancelled() && inputs.submit && needs.boot-job-result.result == 'success' }}
+    runs-on: ${{ inputs.runner }}
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      summary_id: ${{ steps.generate-summary.outputs.artifact_id }}
+    steps:
+      # the known failures list is a file of the calling repository
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ inputs.known_failures_file != '' }}
+        with:
+          ref: ${{ inputs.checkout_ref }}
+          fetch-depth: ${{ inputs.known_failures_ref != '' && '0' || '1' }}
+          persist-credentials: false
+
+      # A pull request may update the known failures list along with the
+      # change that needs it; the action reads it from the pull request
+      - name: Get the known failures list
+        id: known-failures
+        uses: $/.github/actions/known-failures
+        with:
+          file: ${{ inputs.known_failures_file }}
+          ref: ${{ inputs.known_failures_ref }}
+          base: ${{ inputs.known_failures_base }}
+          kernel: ${{ inputs.kernel }}
+
+      - name: Generate summary
+        id: generate-summary
+        uses: $/.github/actions/test-job-summary
+        with:
+          # the job detail artifacts are attached to this run, not to the build
+          build_id: ${{ github.run_id }}
+          gh_token: ${{ github.token }}
+          prefix: "${{ env.NAME }}-test-job*"
+          summary_file_name: "${{ env.NAME }}-test_job_summary"
+          summary_title: "${{ env.NAME }}"
+          lava_url: ${{ inputs.lava_url }}
+          known_failures_file: ${{ steps.known-failures.outputs.file }}
+          kernel: ${{ inputs.kernel }}
+
+      - name: Download summary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.generate-summary.outputs.artifact_id }}
+
+      - name: Publish test job details
+        env:
+          SUMMARY_FILE: "${{ env.NAME }}-test_job_summary"
+        run: cat "${SUMMARY_FILE}" >> "$GITHUB_STEP_SUMMARY"

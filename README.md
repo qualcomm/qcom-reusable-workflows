@@ -181,6 +181,120 @@ The check uses `qualcomm/repo-policy-action` v0.2.0. Error-level violations are 
 
 For detailed configuration options and default values for each action, please refer to their respective GitHub repositories.
 
+## Distro Test Workflow
+
+`reusable-test-distro.yml` runs LAVA boot and pre-merge tests for one build of one
+distro, such as a [meta-qcom](https://github.com/qualcomm-linux/meta-qcom) (Yocto) or a
+[qcom-deb-images](https://github.com/qualcomm-linux/qcom-deb-images) (Debian) build. It
+renders the test jobs with [lava-test-plans](https://github.com/qualcomm-linux/lava-test-plans),
+submits them with [lava-action](https://github.com/foundriesio/lava-action), cancels the
+LAVA jobs a timed out or canceled run leaves behind, applies a list of known failures to
+the pre-merge results and publishes a job summary with `test-job-summary`.
+
+The build under test is given either as `build_id` and `distro_name`, the run holding one
+`build-url_<machine>_<distro>` artifact per tested machine (meta-qcom), or as `build_url`,
+one base URL for every machine (qcom-deb-images).
+
+```yml
+jobs:
+  test-qcom-distro:            # meta-qcom
+    uses: qualcomm/qcom-reusable-workflows/.github/workflows/reusable-test-distro.yml@<sha>
+    permissions:
+      contents: read
+      actions: read
+    secrets:
+      LAVATOKEN: ${{ secrets.LAVATOKEN }}
+    with:
+      build_id: ${{ inputs.build_id }}
+      distro_name: qcom-distro
+      project_name: meta-qcom
+      devices: qcs615-ride,rb3gen2-core-kit
+      devices_premerge: rb3gen2-core-kit
+      testkit_ref: testkit-2026.12.06
+      kernel: linux-qcom-next
+      known_failures_file: ci/known-failures/qcom-distro.yml
+      known_failures_ref: ${{ inputs.pr_head_sha }}
+      known_failures_base: ${{ inputs.pr_base_sha }}
+
+  test-trixie:                 # qcom-deb-images
+    uses: qualcomm/qcom-reusable-workflows/.github/workflows/reusable-test-distro.yml@<sha>
+    permissions:
+      contents: read
+      actions: read
+    secrets:
+      LAVATOKEN: ${{ secrets.LAVATOKEN }}
+    with:
+      build_url: ${{ inputs.url }}
+      build_id: ${{ inputs.build_id }}
+      name: qcom-next-trixie
+      project_name: qcom-deb-images
+      boot_testplan: debian/boot
+      premerge_testplan: debian/pre-merge
+      os_info: debian
+      premerge_on_booted: true
+      devices: qcs6490-rb3gen2,qrb2210-rb1
+      testkit_ref: testkit-2026.12.06
+      kernel: qcom-next
+      known_failures_file: .github/known-failures/trixie.yaml
+      variables: |
+        DEBIAN_RELEASE=trixie
+      extra_metadata: |
+        distro = "debian"
+        suite = "trixie"
+```
+
+**Inputs** (see the workflow for the full descriptions):
+
+| Input | Default | Description |
+| ---- | ---- | ---- |
+| `build_id` | | Run holding the `build-url_*` artifacts; recorded in the job metadata |
+| `build_url` | | Base URL of the build, used for every machine instead of the artifacts |
+| `devices` | required | Devices to run the boot tests on |
+| `devices_premerge` | | Devices to run the pre-merge tests on |
+| `premerge_on_booted` | `false` | `false`: pre-merge runs on `devices_premerge` only when every board booted. `true`: it runs on the boards of `devices_premerge` that booted, or on every board that booted when `devices_premerge` is empty |
+| `distro_name`, `distro_suffix` | | meta-qcom distro, e.g. `qcom-distro` and `_linux-qcom-6.18` |
+| `name` | `<distro_name><distro_suffix>` | Label used in artifact, result and summary names; unique per run |
+| `project_name` | required | Project in lava-test-plans |
+| `boot_testplan`, `premerge_testplan` | `<distro_name>/boot`, `<distro_name>/pre-merge` | Test plans |
+| `testkit_ref` | required | Ref in qcom-linux-testkit |
+| `lava_test_plans_ref`, `lava_test_plans_repository` | pinned revision | Render with another revision or a fork of lava-test-plans |
+| `image_type`, `os_info` | | Image file name and `OS_INFO` |
+| `lava_job_priority`, `lava_queue_timeout_minutes` | `50`, `90` | LAVA job priority and queue timeout |
+| `variables`, `variables_files` | | Extra `KEY=VALUE` lines (`%MACHINE%` is substituted) and variable files of the calling repository |
+| `checkout_ref` | event commit | Commit of the calling repository that `variables_files` and the known failures list are read from |
+| `extra_metadata` | | Extra `key = "value"` job metadata lines |
+| `kernel` | | Kernel flavour, filters the known failures |
+| `known_failures_file`, `known_failures_ref`, `known_failures_base` | | Known failures list of the calling repository, and the pull request head and base to read it from |
+| `fail_on_error` | `true` | Fail when a build URL is missing or a job fails to render |
+| `submit` | `true` | `false` only renders (and validates) the jobs, takes every board as booted, and needs no LAVA token |
+| `validity_container` | | LAVA server image to validate the rendered jobs with |
+| `pr_number`, `pr_url` | | Recorded in the job metadata |
+| `lava_url` | `lava.infra.foundries.io` | LAVA instance, without the scheme |
+| `runner` | `ubuntu-latest` | Runner label of every job |
+
+**Secrets:** `LAVATOKEN`, the API token jobs are submitted with. Required unless `submit` is false.
+
+**Outputs:** `summary_id`, the ID of the test summary artifact.
+
+The workflow records the build, source and test revisions and the board name (`machine`)
+in the `EXTRA_METADATA` of every job. Known failures and the summary table are keyed by
+that board name. The calling job has to grant `contents: read` and `actions: read`.
+
+### Pinning
+
+The `lava-test-plans` action and `lava-action` are pinned by the `uses:` lines of the
+workflow, and `known-failures` and `test-job-summary` are used from this repository at the
+revision of the workflow (`$/`). `uses:` accepts no expressions, so callers select a whole
+set of tested revisions by pinning the ref of this workflow.
+
+### Testing changes without a build
+
+`test-reusable-test-distro.yml` renders and validates the jobs of a meta-qcom and a
+qcom-deb-images configuration on every pull request that touches the workflow or its
+actions; no build, LAVA lab or secret is needed. Run it by hand (workflow_dispatch) with
+the URL of an existing, published build to submit real jobs to a LAVA instance, such as a
+staging one.
+
 ## Branches
 
 **main**: Primary development branch. Contributors should develop submissions based on this branch, and submit pull requests to this branch.
